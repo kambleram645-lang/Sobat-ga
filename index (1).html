@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="mr-Latn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sobat Gaa</title>
+<style>
+:root{color-scheme:light dark}
+body{font:16px/1.55 system-ui,sans-serif;max-width:34rem;margin:auto;padding:20px 16px}
+button,input{font:inherit;max-width:100%}button{padding:10px 14px;margin:4px 4px 4px 0}
+#status{font-weight:600;font-size:1.15rem}meter{width:100%}
+</style></head><body>
+<h1>Sobat Gaa</h1>
+<p>Gane nivda, "Aikayla suru kara" daba ani ek ol gaa. Thambalyavar app ganyatli julnari ol vajvel. Headphones vapra.</p>
+<input type="file" id="file" accept="audio/*">
+<p><label>Ol kiti vela vajvaychi: <select id="times"><option>1</option><option>2</option><option>3</option></select></label></p>
+<button id="start" disabled>Aikayla suru kara</button><button id="stop" disabled>Thamba</button><button id="other" disabled>Chukichi ol, dusri vajva</button>
+<p id="status" aria-live="polite">Aadhi gane nivda.</p>
+<meter id="level" min="0" max="0.2" value="0" aria-label="Mic awaj"></meter>
+<audio id="au"></audio>
+<script>
+const SR=11025,N=4096,HOP=1102;
+const $=i=>document.getElementById(i),au=$('au');
+let song=null,ctx,stream,node,listening=false,chunks=[],pre=[],voiced=0,quiet=0,total=0,noise=[],found=[],pick=0,timer=null,job=0;
+const say=t=>$('status').textContent=t;
+function fft(re,im){const n=re.length;for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j|=b;if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]]}}
+for(let l=2;l<=n;l<<=1){const a=-2*Math.PI/l,wr=Math.cos(a),wi=Math.sin(a);for(let i=0;i<n;i+=l){let r=1,q=0;for(let k=0;k<l/2;k++){const x=i+k,y=x+l/2,vr=re[y]*r-im[y]*q,vi=re[y]*q+im[y]*r;re[y]=re[x]-vr;im[y]=im[x]-vi;re[x]+=vr;im[x]+=vi;[r,q]=[r*wr-q*wi,r*wi+q*wr]}}}}
+/* 12-note strength for each 0.1 s */
+function chroma(s){const out=[];for(let p=0;p+N<=s.length;p+=HOP){const re=new Float64Array(N),im=new Float64Array(N);for(let i=0;i<N;i++)re[i]=s[p+i]*(.5-.5*Math.cos(2*Math.PI*i/N));fft(re,im);const c=new Float64Array(12);
+for(let k=Math.ceil(100*N/SR);k<=Math.floor(2000*N/SR);k++){const m=Math.hypot(re[k],im[k]),n=Math.round(12*Math.log2(k*SR/N/440))+69;c[n%12]+=m*m}
+for(let i=0;i<12;i++)c[i]=Math.sqrt(c[i]);const mean=c.reduce((a,b)=>a+b)/12;let len=0;for(let i=0;i<12;i++){c[i]-=mean;len+=c[i]*c[i]}len=Math.sqrt(len)||1;for(let i=0;i<12;i++)c[i]/=len;out.push(c)}return out}
+/* find where the sung part fits best in the song, in any key, at 0.5x to 2x speed */
+function match(q,s){const n=q.length,m=s.length,all=[];for(let sh=0;sh<12;sh++){const d=(i,j)=>{let x=0;for(let k=0;k<12;k++)x+=q[i][k]*s[j][(k+sh)%12];return 1-x};
+let p2=null,p1=null;for(let i=0;i<n;i++){const row=new Array(m).fill(null);for(let j=0;j<m;j++){const c=d(i,j);if(i===0){row[j]={v:c,w:1,s:j};continue}let best=null;
+const add=(from,extra,w)=>{if(!from)return;const v=from.v+extra,tw=from.w+w;if(!best||v/tw<best.v/best.w)best={v,w:tw,s:from.s}};
+if(j>0)add(p1[j-1],c,1);if(j>1)add(p1[j-2],(d(i,j-1)+c),2);if(j>0&&p2)add(p2[j-1],(d(i-1,j)+c),2);row[j]=best}p2=p1;p1=row}
+p1.forEach((x,j)=>{if(x)all.push({score:x.v/x.w,a:x.s,b:j})})}
+all.sort((a,b)=>a.score-b.score);const top=[];for(const c of all){if(top.every(t=>Math.min(t.b,c.b)-Math.max(t.a,c.a)<.5*(c.b-c.a)))top.push(c);if(top.length===3)break}
+return top.map(c=>({from:c.a*HOP/SR,to:(c.b*HOP+N/2)/SR,score:c.score}))}
+async function resample(buf){const off=new OfflineAudioContext(1,Math.ceil(buf.duration*SR),SR),src=off.createBufferSource();src.buffer=buf;src.connect(off.destination);src.start();return(await off.startRendering()).getChannelData(0)}
+function halt(){job++;listening=false;clearInterval(timer);au.pause()}
+function reset(){chunks=[];pre=[];voiced=quiet=total=0;noise=[]}
+function listen(){reset();listening=true;$('start').disabled=true;$('stop').disabled=false;say('Shant raha...')}
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;halt();found=[];song=null;$('start').disabled=$('stop').disabled=$('other').disabled=true;say('Gane tapasat ahe...');
+try{const c=new AudioContext(),buf=await c.decodeAudioData(await f.arrayBuffer());c.close();song=chroma(await resample(buf));URL.revokeObjectURL(au.src);au.src=URL.createObjectURL(f);$('start').disabled=false;say('Tayar. "Aikayla suru kara" daba.')}catch(x){say('Hi file ughadli nahi. Dusri MP3 file nivda.')}};
+async function mic(){if(stream)return;const s=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false}});ctx=new AudioContext();await ctx.resume();node=ctx.createScriptProcessor(4096,1,1);ctx.createMediaStreamSource(s).connect(node);node.connect(ctx.destination);node.onaudioprocess=e=>hear(new Float32Array(e.inputBuffer.getChannelData(0)),ctx.sampleRate);stream=s}
+function hear(x,rate){if(!listening)return;const r=Math.sqrt(x.reduce((a,v)=>a+v*v,0)/x.length),sec=x.length/rate;$('level').value=r;
+if(noise.length*sec<.5){noise.push(r);if(noise.length*sec>=.5)say('Aata ek ol gaa.');return}
+const th=Math.max(.012,Math.min(...noise)*3),loud=r>th;
+if(!chunks.length){if(!loud){pre=[x];return}chunks=[...pre]}
+chunks.push(x);total+=sec;if(loud){voiced+=sec;quiet=0}else quiet+=sec;
+if(quiet>1.2||total>20){if(voiced<1.5){chunks=[];pre=[];voiced=quiet=total=0;say('Thodi motthi ol gaa.');return}
+listening=false;say('Ol shodhat ahe...');const cut=Math.max(0,Math.floor((quiet-.2)/sec)),use=chunks.slice(0,chunks.length-cut),id=job;setTimeout(()=>solve(use,rate,id),50)}}
+async function solve(use,rate,id){const len=use.reduce((a,c)=>a+c.length,0),b=new AudioBuffer({length:len,sampleRate:rate,numberOfChannels:1});let p=0;for(const c of use){b.copyToChannel(c,0,p);p+=c.length}
+const q=chroma(await resample(b));if(id!==job)return;found=match(q,song);pick=0;if(!found.length){listen();return}$('other').disabled=found.length<2;playFound()}
+function playFound(){clearInterval(timer);listening=false;let left=+$('times').value;const c=found[pick],id=job;
+const go=()=>{au.currentTime=c.from;au.play().catch(()=>say('Gane vajle nahi. Punha prayatna kara.'))};say('Vajvat ahe: '+c.from.toFixed(1)+' te '+c.to.toFixed(1)+' second');go();
+timer=setInterval(()=>{if(id!==job)return;if(au.currentTime>=c.to||au.ended){if(--left>0)go();else{clearInterval(timer);au.pause();listen()}}},50)}
+$('start').onclick=async()=>{try{await mic()}catch(x){say('Mic chalu zala nahi. Browser madhe mic la parvangi dya.');return}halt();listen()};
+$('stop').onclick=()=>{halt();$('start').disabled=false;$('stop').disabled=true;say('Thambavle.')};
+$('other').onclick=()=>{halt();pick=(pick+1)%found.length;$('stop').disabled=false;$('start').disabled=true;playFound()};
+</script></body></html>
